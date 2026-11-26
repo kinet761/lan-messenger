@@ -12,12 +12,11 @@
 <body>
     <main id="loginView" class="login-shell">
         <form id="loginForm" class="login-card">
-            <div class="brand"><span class="brand-mark">↗</span>LAN Messenger</div>
-            <p>Private, fast messaging for your local network.</p>
-            <label for="userId">User ID or login code</label>
-            <input id="userId" inputmode="numeric" autocomplete="username" required autofocus>
+            <h1>LAN Messenger</h1>
+            <label for="userId">User ID</label>
+            <input id="userId" inputmode="numeric" autocomplete="username" placeholder="Enter your User ID" required autofocus>
             <div id="loginError" class="error"></div>
-            <button class="primary" type="submit">Continue</button>
+            <button class="primary" type="submit">Log in</button>
         </form>
     </main>
     <main id="appView" class="app" hidden>

@@ -5,8 +5,12 @@ const state = {
     active: null,
     timer: null,
     seenMessages: new Set(),
-    hasLoadedMessages: false
+    hasLoadedMessages: false,
+    unread: {},            // unread counts per chat, keyed like "GROUP:3" or "USER:7"
+    lastActivityId: null   // highest message ID seen by the activity poll
 };
+
+let activityBusy = false;
 
 const $ = (id) => document.getElementById(id);
 
@@ -40,6 +44,7 @@ function showError(id, error) {
 function openApp() {
     $("loginView").hidden = true;
     $("appView").hidden = false;
+    startActivityPolling();
 }
 
 async function loadApp() {
@@ -77,7 +82,9 @@ function chatButton(item, type, icon) {
     const active = state.active && state.active.type === type && state.active.id === item.ID
         ? " active"
         : "";
-    return `<button class="chat-item ${type === "GROUP" ? "group" : ""}${active}" data-type="${type}" data-id="${item.ID}"><span class="avatar">${icon}</span><span class="chat-label">${escapeHtml(item.NAME)}</span></button>`;
+    const count = state.unread[`${type}:${item.ID}`] || 0;
+    const badge = count ? `<span class="badge">${count > 99 ? "99+" : count}</span>` : "";
+    return `<button class="chat-item ${type === "GROUP" ? "group" : ""}${active}" data-type="${type}" data-id="${item.ID}"><span class="avatar">${icon}</span><span class="chat-label">${escapeHtml(item.NAME)}</span>${badge}</button>`;
 }
 
 function escapeHtml(value) {
@@ -98,6 +105,8 @@ function selectChat(type, id) {
     state.active = { type, id, name: item.NAME };
     state.seenMessages = new Set();
     state.hasLoadedMessages = false;
+    delete state.unread[`${type}:${id}`];
+    saveActivity();
     renderSidebar();
     $("appView").classList.add("chat-open");
 
@@ -107,14 +116,134 @@ function selectChat(type, id) {
     $("chatSubtitle").textContent = type === "GROUP" ? "Group conversation" : "Direct message";
     $("composer").hidden = false;
     loadMessages();
+}
 
-    clearInterval(state.timer);
-    state.timer = setInterval(loadMessages, 2000);
+// One lightweight poll for ALL chats. It asks only for messages newer than the
+// last ID we have seen, then updates badges, plays sounds and refreshes the open chat.
+function startActivityPolling() {
+    if (state.timer) return;
+    restoreActivity();
+    state.timer = setInterval(pollActivity, 3000);
+    pollActivity();
+}
+
+// Badges and the last-seen message ID are saved per user in this browser,
+// so they survive a page reload (and messages that arrived meanwhile get counted).
+const activityStorageKey = () => `lantalk_activity_${state.user.ID}`;
+
+function saveActivity() {
+    try {
+        localStorage.setItem(activityStorageKey(), JSON.stringify({
+            lastActivityId: state.lastActivityId,
+            unread: state.unread
+        }));
+    } catch (error) {
+        console.warn("Could not save unread state.", error);
+    }
+}
+
+function restoreActivity() {
+    try {
+        const saved = JSON.parse(localStorage.getItem(activityStorageKey()));
+        if (saved && Number.isInteger(saved.lastActivityId)) {
+            state.lastActivityId = saved.lastActivityId;
+            state.unread = saved.unread && typeof saved.unread === "object" ? saved.unread : {};
+        }
+    } catch (error) {
+        console.warn("Could not restore unread state.", error);
+    }
+}
+
+function chatKeyFor(message) {
+    if (message.RECIPIENT_TYPE === "GROUP") return `GROUP:${message.RECEIVED_BY}`;
+    const otherUserId = message.SENT_BY === state.user.ID ? message.RECEIVED_BY : message.SENT_BY;
+    return `USER:${otherUserId}`;
+}
+
+async function pollActivity() {
+    if (!state.user || activityBusy) return;
+    activityBusy = true;
+    try {
+        const query = state.lastActivityId === null ? "" : `?after=${state.lastActivityId}`;
+        const data = await api(`/api/activity${query}`);
+        if (!state.user) return;
+        // The server returns at most 500 messages per call; if it hit that limit,
+        // continue from the last one returned so nothing is skipped.
+        state.lastActivityId = data.messages.length === 500
+            ? data.messages[data.messages.length - 1].ID
+            : data.latestId;
+
+        const activeKey = state.active ? `${state.active.type}:${state.active.id}` : null;
+        let refreshOpenChat = false;
+        let unreadChanged = false;
+        let unknownGroup = false;
+        let soundFor = null;
+
+        for (const message of data.messages) {
+            const key = chatKeyFor(message);
+            if (key === activeKey) {
+                refreshOpenChat = true;
+                continue;
+            }
+            if (message.SENT_BY === state.user.ID) continue;
+
+            state.unread[key] = (state.unread[key] || 0) + 1;
+            unreadChanged = true;
+            if (message.RECIPIENT_TYPE === "GROUP") {
+                soundFor = "GROUP";
+                if (!state.groups.some((group) => group.ID === message.RECEIVED_BY)) unknownGroup = true;
+            } else if (soundFor !== "GROUP") {
+                soundFor = "USER";
+            }
+        }
+
+        saveActivity();
+        if (unknownGroup) await loadApp();   // we were added to a new group: refresh the lists
+        else if (unreadChanged) renderSidebar();
+        if (soundFor) playNotificationSound(soundFor === "GROUP" ? groupNotificationSound : notificationSound);
+        if (refreshOpenChat) loadMessages();
+    } catch (error) {
+        if (error.message.includes("log in")) switchUser();
+    } finally {
+        activityBusy = false;
+    }
 }
 
 function playNotificationSound(sound) {
     sound.currentTime = 0;
     sound.play().catch((error) => console.warn("Unable to play notification sound.", error));
+}
+
+// "Today", "Yesterday", or a short date for the divider between days.
+function dayLabel(date) {
+    const startOfDay = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
+    const daysAgo = Math.round((startOfDay(new Date()) - startOfDay(date)) / 86400000);
+    if (daysAgo === 0) return "Today";
+    if (daysAgo === 1) return "Yesterday";
+    const options = { weekday: "short", day: "numeric", month: "short" };
+    if (date.getFullYear() !== new Date().getFullYear()) options.year = "numeric";
+    return date.toLocaleDateString([], options);
+}
+
+// Builds the HTML for a conversation: a date divider whenever the day changes,
+// and the sender's name only at the start of a run of messages from the same person.
+function messagesHtml(messages) {
+    let lastDay = "";
+    let lastSender = null;
+    return messages.map((message) => {
+        const sent = new Date(message.SENT_AT);
+        const day = sent.toDateString();
+        const newDay = day !== lastDay;
+        const mine = message.SENT_BY === state.user.ID;
+        const showSender = !mine && (newDay || message.SENT_BY !== lastSender);
+        lastDay = day;
+        lastSender = message.SENT_BY;
+
+        const divider = newDay ? `<div class="day-divider"><span>${dayLabel(sent)}</span></div>` : "";
+        const sender = showSender ? `<div class="sender">${escapeHtml(message.SENDER_NAME)}</div>` : "";
+        const time = sent.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+        return `${divider}<div class="message ${mine ? "mine" : ""}"><div class="bubble">${sender}<div class="text">${escapeHtml(message.MESSAGE)}</div><div class="time">${time}</div></div></div>`;
+    }).join("");
 }
 
 async function loadMessages() {
@@ -125,11 +254,11 @@ async function loadMessages() {
         const hasNewIncomingMessage = data.messages.some(
             (message) => !state.seenMessages.has(message.ID) && message.SENT_BY !== state.user.ID
         );
-        if (state.hasLoadedMessages && hasNewIncomingMessage){
+        if (state.hasLoadedMessages && hasNewIncomingMessage) {
             if (state.active.type === "GROUP") {
                 playNotificationSound(groupNotificationSound);
             }
-            else{
+            else {
                 playNotificationSound(notificationSound);
             }
         }
@@ -138,17 +267,16 @@ async function loadMessages() {
 
         const messages = $("messages");
         messages.innerHTML = data.messages.length
-            ? data.messages.map((message) => `<div class="message ${message.SENT_BY === state.user.ID ? "mine" : ""}"><div class="bubble"><div class="sender">${escapeHtml(message.SENDER_NAME)}</div>${escapeHtml(message.MESSAGE)}<span class="time">${new Date(message.SENT_AT).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span></div></div>`).join("")
+            ? messagesHtml(data.messages)
             : '<div class="welcome">No messages yet. Say hello!</div>';
 
-        // Only jump to the newest message when the chat is first opened
         if (isFirstLoad) messages.scrollTop = messages.scrollHeight;
     } catch (error) {
         if (error.message.includes("log in")) switchUser();
     }
 }
 
-$("loginForm").addEventListener("submit", async (eovent) => {
+$("loginForm").addEventListener("submit", async (event) => {
     event.preventDefault();
     $("loginError").textContent = "";
     try {
@@ -181,6 +309,7 @@ $("composer").addEventListener("submit", async (event) => {
         });
         input.value = "";
         await loadMessages();
+        messages.scrollTop = messages.scrollHeight;
     } catch (error) {
         alert(error.message);
     } finally {
@@ -191,6 +320,9 @@ $("composer").addEventListener("submit", async (event) => {
 
 function switchUser() {
     clearInterval(state.timer);
+    state.timer = null;
+    state.unread = {};
+    state.lastActivityId = null;
     state.user = null;
     state.active = null;
     $("appView").hidden = true;

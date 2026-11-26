@@ -141,6 +141,35 @@ app.get("/api/messages", requireUser, async (request, response, next) => {
     }
 });
 
+// Lightweight poll: returns only messages newer than `after` that belong to the
+// current user's chats. Without `after` it just returns the current newest ID.
+app.get("/api/activity", requireUser, async (request, response, next) => {
+    try {
+        const [[latest]] = await pool.execute("SELECT COALESCE(MAX(ID), 0) AS LATEST_ID FROM MESSAGES");
+        const latestId = Number(latest.LATEST_ID);
+
+        const after = Number(request.query.after);
+        if (request.query.after === undefined || !Number.isInteger(after) || after < 0) {
+            return response.json({ messages: [], latestId });
+        }
+
+        const [messages] = await pool.execute(
+            `SELECT M.ID, M.SENT_BY, M.RECEIVED_BY, M.RECIPIENT_TYPE
+             FROM MESSAGES M
+             WHERE M.ID > ? AND M.ID <= ?
+               AND ((M.RECIPIENT_TYPE = 'USER' AND (M.RECEIVED_BY = ? OR M.SENT_BY = ?))
+                    OR (M.RECIPIENT_TYPE = 'GROUP' AND M.RECEIVED_BY IN
+                        (SELECT UG.GROUP_ID FROM USER_GROUPS UG WHERE UG.USER_ID = ?)))
+             ORDER BY M.ID ASC
+             LIMIT 500`,
+            [after, latestId, request.user.ID, request.user.ID, request.user.ID]
+        );
+        response.json({ messages, latestId });
+    } catch (error) {
+        next(error);
+    }
+});
+
 app.post("/api/messages", requireUser, async (request, response, next) => {
     try {
         const recipientType = String(request.body?.recipientType || "").toUpperCase();
