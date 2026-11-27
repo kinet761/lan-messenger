@@ -458,6 +458,33 @@ input:focus {
     font-size: 11px;
 }
 
+.member-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.post-toggle {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    margin: 0;
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.post-toggle input {
+    width: auto;
+    margin: 0;
+}
+
+.composer input:disabled {
+    background: #eef1f4;
+    cursor: not-allowed;
+}
+
 .remove-member {
     padding: 6px 10px;
     border-radius: 7px;

@@ -44,6 +44,7 @@ function showError(id, error) {
 function openApp() {
     $("loginView").hidden = true;
     $("appView").hidden = false;
+    updateNotifyButton();
     startActivityPolling();
 }
 
@@ -54,6 +55,21 @@ async function loadApp() {
     state.users = data.users;
     openApp();
     renderSidebar();
+    if (state.active) updateComposer();
+}
+
+// admins can always send, in a group everyone else needs the admin's permission
+function canPostInActiveChat() {
+    if (!state.active || state.active.type !== "GROUP" || state.user.ROLE === "ADMIN") return true;
+    const group = state.groups.find((entry) => entry.ID === state.active.id);
+    return !group || Boolean(group.CAN_POST);
+}
+
+function updateComposer() {
+    const allowed = canPostInActiveChat();
+    $("messageInput").disabled = !allowed;
+    $("messageInput").placeholder = allowed ? "Write a message..." : "You can read this group but not send messages";
+    $("composer").querySelector("button").disabled = !allowed;
 }
 
 function renderSidebar() {
@@ -116,6 +132,7 @@ function selectChat(type, id) {
     $("chatSubtitle").textContent = type === "GROUP" ? "Group conversation" : "Direct message";
     $("composer").hidden = false;
     $("membersButton").hidden = type !== "GROUP";
+    updateComposer();
     loadMessages();
 }
 
@@ -179,15 +196,20 @@ async function pollActivity() {
         let unreadChanged = false;
         let unknownGroup = false;
         let soundFor = null;
+        const toNotify = {};
 
         for (const message of data.messages) {
             const key = chatKeyFor(message);
+            const incoming = message.SENT_BY !== state.user.ID;
             if (key === activeKey) {
                 refreshOpenChat = true;
+                // the open chat only needs a popup if you're looking at some other window
+                if (incoming && !document.hasFocus()) addToNotify(toNotify, key, message);
                 continue;
             }
-            if (message.SENT_BY === state.user.ID) continue;
+            if (!incoming) continue;
 
+            addToNotify(toNotify, key, message);
             state.unread[key] = (state.unread[key] || 0) + 1;
             unreadChanged = true;
             if (message.RECIPIENT_TYPE === "GROUP") {
@@ -202,11 +224,55 @@ async function pollActivity() {
         if (unknownGroup) await loadApp();   // we were added to a new group: refresh the lists
         else if (unreadChanged) renderSidebar();
         if (soundFor) playNotificationSound(soundFor === "GROUP" ? groupNotificationSound : notificationSound);
+        showDesktopNotifications(toNotify);
         if (refreshOpenChat) loadMessages();
     } catch (error) {
         if (error.message.includes("log in")) switchUser();
     } finally {
         activityBusy = false;
+    }
+}
+
+// one popup per chat, so ten new messages don't mean ten popups
+function addToNotify(items, key, message) {
+    const item = items[key] || (items[key] = { count: 0, last: null });
+    item.count += 1;
+    item.last = message;
+}
+
+function showDesktopNotifications(items) {
+    if (!("Notification" in window) || Notification.permission !== "granted") return;
+    for (const [key, item] of Object.entries(items)) {
+        const [type, id] = key.split(":");
+        const source = (type === "GROUP" ? state.groups : state.users).find((entry) => entry.ID === Number(id));
+        const sender = state.users.find((user) => user.ID === item.last.SENT_BY);
+        const text = type === "GROUP" && sender ? `${sender.NAME}: ${item.last.PREVIEW}` : item.last.PREVIEW;
+        try {
+            // silent because we already play our own sound, and tag makes a newer popup replace the old one
+            const popup = new Notification(source ? source.NAME : "New message", {
+                body: item.count > 1 ? `${item.count} new messages` : text,
+                tag: key,
+                silent: true
+            });
+            popup.onclick = () => {
+                window.focus();
+                selectChat(type, Number(id));
+                popup.close();
+            };
+        } catch (error) {
+            console.warn("Could not show notification.", error);
+        }
+    }
+}
+
+// the bell only shows while the browser can still ask for permission
+function updateNotifyButton() {
+    $("notifyButton").hidden = !(window.isSecureContext && "Notification" in window && Notification.permission === "default");
+}
+
+function askNotificationPermission() {
+    if (window.isSecureContext && "Notification" in window && Notification.permission === "default") {
+        Notification.requestPermission().then(updateNotifyButton);
     }
 }
 
@@ -300,10 +366,19 @@ async function loadMembers() {
 
         $("membersList").innerHTML = data.members.map((member) => {
             const you = member.ID === state.user.ID ? " (you)" : "";
-            const removeButton = isAdmin && member.ID !== state.user.ID
-                ? `<button type="button" class="remove-member" data-id="${member.ID}">Remove</button>`
-                : "";
-            return `<div class="member-row"><div><div class="member-name">${escapeHtml(member.NAME)}${you}</div><div class="member-role">${escapeHtml(member.ROLE)}</div></div>${removeButton}</div>`;
+            const isMemberAdmin = member.ROLE === "ADMIN";
+            const canPost = isMemberAdmin || Boolean(member.CAN_POST);
+            const roleText = `${member.ROLE}${canPost ? "" : " · read only"}`;
+
+            // admins get a "can send" tick box (not for other admins, they can always send) and a remove button
+            let actions = "";
+            if (isAdmin && member.ID !== state.user.ID) {
+                const toggle = isMemberAdmin
+                    ? ""
+                    : `<label class="post-toggle"><input type="checkbox" class="post-checkbox" data-id="${member.ID}"${canPost ? " checked" : ""}> Can send</label>`;
+                actions = `<div class="member-actions">${toggle}<button type="button" class="remove-member" data-id="${member.ID}">Remove</button></div>`;
+            }
+            return `<div class="member-row"><div><div class="member-name">${escapeHtml(member.NAME)}${you}</div><div class="member-role">${escapeHtml(roleText)}</div></div>${actions}</div>`;
         }).join("");
 
         // only admins get the add box, and only people who aren't in the group yet are listed
@@ -325,6 +400,7 @@ async function loadMembers() {
 $("loginForm").addEventListener("submit", async (event) => {
     event.preventDefault();
     $("loginError").textContent = "";
+    askNotificationPermission();
     try {
         await api("/api/login", {
             method: "POST",
@@ -340,7 +416,7 @@ $("composer").addEventListener("submit", async (event) => {
     event.preventDefault();
     const input = $("messageInput");
     const message = input.value.trim();
-    if (!message || !state.active) return;
+    if (!message || !state.active || !canPostInActiveChat()) return;
 
     const button = event.currentTarget.querySelector("button");
     button.disabled = true;
@@ -359,8 +435,10 @@ $("composer").addEventListener("submit", async (event) => {
         messagesBox.scrollTop = messagesBox.scrollHeight;
     } catch (error) {
         alert(error.message);
+        // the admin may have changed our permission since the page loaded, so refresh it
+        if (error.message.includes("not allowed")) await loadApp().catch(() => { });
     } finally {
-        button.disabled = false;
+        button.disabled = !canPostInActiveChat();
         input.focus();
     }
 });
@@ -402,6 +480,8 @@ $("newGroupButton").addEventListener("click", () => {
 
 $("cancelGroup").addEventListener("click", () => $("groupModal").hidden = true);
 
+$("notifyButton").addEventListener("click", askNotificationPermission);
+
 $("membersButton").addEventListener("click", async () => {
     if (!state.active || state.active.type !== "GROUP") return;
     $("membersError").textContent = "";
@@ -424,6 +504,22 @@ $("addMemberButton").addEventListener("click", async () => {
     } catch (error) {
         showError("membersError", error);
     }
+});
+
+// ticking or unticking "Can send" saves straight away, then the list is reloaded to show what the server really has
+$("membersList").addEventListener("change", async (event) => {
+    const box = event.target.closest(".post-checkbox");
+    if (!box) return;
+    $("membersError").textContent = "";
+    try {
+        await api(`/api/groups/${state.active.id}/members/${box.dataset.id}`, {
+            method: "PATCH",
+            body: JSON.stringify({ canPost: box.checked })
+        });
+    } catch (error) {
+        showError("membersError", error);
+    }
+    await loadMembers();
 });
 
 // one listener on the whole list, the remove buttons are created again every time it loads

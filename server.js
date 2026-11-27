@@ -31,6 +31,12 @@ const pool = mysql.createPool({
     connectionLimit: 10
 });
 
+// the "who can send in a group" feature needs this column, so say it clearly now instead of failing later
+const [postColumn] = await pool.query("SHOW COLUMNS FROM USER_GROUPS LIKE 'CAN_POST'");
+if (!postColumn.length) {
+    throw new Error("Column USER_GROUPS.CAN_POST is missing. Run: ALTER TABLE USER_GROUPS ADD COLUMN CAN_POST TINYINT(1) NOT NULL DEFAULT 1;");
+}
+
 app.use(express.json({ limit: "20kb" }));
 app.use(express.static(path.join(__dirname, "public")));
 
@@ -138,7 +144,7 @@ app.post("/api/logout", (request, response) => {
 app.get("/api/bootstrap", requireUser, async (request, response, next) => {
     try {
         const [groups] = await pool.execute(
-            `SELECT G.ID, G.NAME
+            `SELECT G.ID, G.NAME, UG.CAN_POST
              FROM \`GROUPS\` G
              INNER JOIN USER_GROUPS UG ON UG.GROUP_ID = G.ID
              WHERE UG.USER_ID = ?
@@ -195,8 +201,8 @@ app.get("/api/activity", requireUser, async (request, response, next) => {
         }
 
         const [messages] = await pool.execute(
-            `SELECT M.ID, M.SENT_BY, M.RECEIVED_BY, M.RECIPIENT_TYPE
-             FROM MESSAGES M
+            `SELECT M.ID, M.SENT_BY, M.RECEIVED_BY, M.RECIPIENT_TYPE, LEFT(M.MESSAGE, 120) AS PREVIEW
+             FROM messages M
              WHERE M.ID > ? AND M.ID <= ?
                AND ((M.RECIPIENT_TYPE = 'USER' AND (M.RECEIVED_BY = ? OR M.SENT_BY = ?))
                     OR (M.RECIPIENT_TYPE = 'GROUP' AND M.RECEIVED_BY IN
@@ -221,6 +227,17 @@ app.post("/api/messages", requireUser, async (request, response, next) => {
         }
         if (!Number.isInteger(recipientId) || !(await canAccessChat(request.user.ID, recipientType, recipientId))) {
             return response.status(403).json({ error: "You cannot send to this chat." });
+        }
+
+        // in a group only the people the admin allowed can send (admins can always send)
+        if (recipientType === "GROUP" && request.user.ROLE !== "ADMIN") {
+            const [rows] = await pool.execute(
+                "SELECT CAN_POST FROM USER_GROUPS WHERE GROUP_ID = ? AND USER_ID = ?",
+                [recipientId, request.user.ID]
+            );
+            if (!rows[0]?.CAN_POST) {
+                return response.status(403).json({ error: "You are not allowed to send messages in this group." });
+            }
         }
 
         const [result] = await pool.execute(
@@ -271,7 +288,7 @@ app.get("/api/groups/:id/members", requireUser, async (request, response, next) 
         if (!allowed) return response.status(403).json({ error: "You cannot access this chat." });
 
         const [members] = await pool.execute(
-            `SELECT U.ID, U.NAME, U.ROLE
+            `SELECT U.ID, U.NAME, U.ROLE, UG.CAN_POST
              FROM USERS U
              INNER JOIN USER_GROUPS UG ON UG.USER_ID = U.ID
              WHERE UG.GROUP_ID = ?
@@ -326,6 +343,30 @@ app.delete("/api/groups/:id/members/:userId", requireUser, async (request, respo
         const [result] = await pool.execute(
             "DELETE FROM USER_GROUPS WHERE GROUP_ID = ? AND USER_ID = ?",
             [groupId, userId]
+        );
+        if (result.affectedRows === 0) return response.status(404).json({ error: "That user is not in this group." });
+        response.json({ ok: true });
+    } catch (error) {
+        next(error);
+    }
+});
+
+// admin decides who is allowed to send messages in the group
+app.patch("/api/groups/:id/members/:userId", requireUser, async (request, response, next) => {
+    try {
+        if (request.user.ROLE !== "ADMIN") return response.status(403).json({ error: "Admin access required." });
+        const groupId = Number(request.params.id);
+        const userId = Number(request.params.userId);
+        if (!Number.isInteger(groupId) || !Number.isInteger(userId)) {
+            return response.status(400).json({ error: "Invalid group or user." });
+        }
+        if (typeof request.body?.canPost !== "boolean") {
+            return response.status(400).json({ error: "canPost must be true or false." });
+        }
+
+        const [result] = await pool.execute(
+            "UPDATE USER_GROUPS SET CAN_POST = ? WHERE GROUP_ID = ? AND USER_ID = ?",
+            [request.body.canPost ? 1 : 0, groupId, userId]
         );
         if (result.affectedRows === 0) return response.status(404).json({ error: "That user is not in this group." });
         response.json({ ok: true });
