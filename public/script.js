@@ -115,6 +115,7 @@ function selectChat(type, id) {
     $("chatTitle").textContent = item.NAME;
     $("chatSubtitle").textContent = type === "GROUP" ? "Group conversation" : "Direct message";
     $("composer").hidden = false;
+    $("membersButton").hidden = type !== "GROUP";
     loadMessages();
 }
 
@@ -273,6 +274,51 @@ async function loadMessages() {
         if (isFirstLoad) messages.scrollTop = messages.scrollHeight;
     } catch (error) {
         if (error.message.includes("log in")) switchUser();
+        else if (error.message.includes("cannot access")) {
+            closeChat();
+            loadApp().catch(() => { });
+        }
+    }
+}
+
+// used when we lose access to the open chat, e.g. an admin took us out of the group
+function closeChat() {
+    state.active = null;
+    $("chatAvatar").hidden = true;
+    $("chatTitle").textContent = "Select a chat";
+    $("chatSubtitle").textContent = "";
+    $("composer").hidden = true;
+    $("membersButton").hidden = true;
+    $("messages").innerHTML = '<div class="welcome"><strong>Welcome to LAN Messenger</strong>Select a person or group to start chatting.</div>';
+    $("appView").classList.remove("chat-open");
+}
+
+async function loadMembers() {
+    try {
+        const data = await api(`/api/groups/${state.active.id}/members`);
+        const isAdmin = state.user.ROLE === "ADMIN";
+
+        $("membersList").innerHTML = data.members.map((member) => {
+            const you = member.ID === state.user.ID ? " (you)" : "";
+            const removeButton = isAdmin && member.ID !== state.user.ID
+                ? `<button type="button" class="remove-member" data-id="${member.ID}">Remove</button>`
+                : "";
+            return `<div class="member-row"><div><div class="member-name">${escapeHtml(member.NAME)}${you}</div><div class="member-role">${escapeHtml(member.ROLE)}</div></div>${removeButton}</div>`;
+        }).join("");
+
+        // only admins get the add box, and only people who aren't in the group yet are listed
+        $("addMemberBox").hidden = !isAdmin;
+        if (isAdmin) {
+            const inGroup = new Set(data.members.map((member) => member.ID));
+            const others = state.users.filter((user) => !inGroup.has(user.ID));
+            $("addMemberSelect").innerHTML = others.length
+                ? others.map((user) => `<option value="${user.ID}">${escapeHtml(user.NAME)}</option>`).join("")
+                : "<option>Everyone is already in this group</option>";
+            $("addMemberSelect").disabled = !others.length;
+            $("addMemberButton").disabled = !others.length;
+        }
+    } catch (error) {
+        showError("membersError", error);
     }
 }
 
@@ -327,6 +373,7 @@ function switchUser() {
     state.user = null;
     state.active = null;
     $("appView").hidden = true;
+    $("membersModal").hidden = true;
     $("loginView").hidden = false;
     $("userId").value = "";
     $("userId").focus();
@@ -354,6 +401,44 @@ $("newGroupButton").addEventListener("click", () => {
 });
 
 $("cancelGroup").addEventListener("click", () => $("groupModal").hidden = true);
+
+$("membersButton").addEventListener("click", async () => {
+    if (!state.active || state.active.type !== "GROUP") return;
+    $("membersError").textContent = "";
+    $("membersTitle").textContent = `${state.active.name} members`;
+    $("membersList").innerHTML = "";
+    $("membersModal").hidden = false;
+    await loadMembers();
+});
+
+$("closeMembers").addEventListener("click", () => $("membersModal").hidden = true);
+
+$("addMemberButton").addEventListener("click", async () => {
+    $("membersError").textContent = "";
+    try {
+        await api(`/api/groups/${state.active.id}/members`, {
+            method: "POST",
+            body: JSON.stringify({ userId: Number($("addMemberSelect").value) })
+        });
+        await loadMembers();
+    } catch (error) {
+        showError("membersError", error);
+    }
+});
+
+// one listener on the whole list, the remove buttons are created again every time it loads
+$("membersList").addEventListener("click", async (event) => {
+    const button = event.target.closest(".remove-member");
+    if (!button) return;
+    if (!confirm("Remove this person from the group?")) return;
+    $("membersError").textContent = "";
+    try {
+        await api(`/api/groups/${state.active.id}/members/${button.dataset.id}`, { method: "DELETE" });
+        await loadMembers();
+    } catch (error) {
+        showError("membersError", error);
+    }
+});
 
 $("groupForm").addEventListener("submit", async (event) => {
     event.preventDefault();

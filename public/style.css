@@ -427,6 +427,71 @@ input:focus {
     width: auto;
 }
 
+.members-btn {
+    margin-left: auto;
+    padding: 8px 12px;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--blue);
+}
+
+.member-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--line);
+}
+
+.member-row:last-child {
+    border-bottom: 0;
+}
+
+.member-name {
+    font-weight: 600;
+}
+
+.member-role {
+    margin-top: 2px;
+    color: var(--muted);
+    font-size: 11px;
+}
+
+.remove-member {
+    padding: 6px 10px;
+    border-radius: 7px;
+    color: #bd2638;
+    background: #fdeceb;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.remove-member:hover {
+    background: #fad5d2;
+}
+
+.add-member-row {
+    display: flex;
+    gap: 8px;
+}
+
+select {
+    flex: 1;
+    min-width: 0;
+    border: 1px solid #d5dee5;
+    border-radius: 9px;
+    padding: 12px 13px;
+    outline: 0;
+    background: #fff;
+    font: inherit;
+}
+
+select:focus {
+    border-color: var(--blue);
+    box-shadow: 0 0 0 3px #1573e61c;
+}
+
 .modal-actions {
     display: flex;
     justify-content: flex-end;

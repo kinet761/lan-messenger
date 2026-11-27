@@ -262,6 +262,78 @@ app.post("/api/groups", requireUser, async (request, response, next) => {
     }
 });
 
+// anyone in the group can see who is in it (admins can too, even if they aren't a member)
+app.get("/api/groups/:id/members", requireUser, async (request, response, next) => {
+    try {
+        const groupId = Number(request.params.id);
+        const allowed = Number.isInteger(groupId)
+            && (request.user.ROLE === "ADMIN" || await canAccessChat(request.user.ID, "GROUP", groupId));
+        if (!allowed) return response.status(403).json({ error: "You cannot access this chat." });
+
+        const [members] = await pool.execute(
+            `SELECT U.ID, U.NAME, U.ROLE
+             FROM USERS U
+             INNER JOIN USER_GROUPS UG ON UG.USER_ID = U.ID
+             WHERE UG.GROUP_ID = ?
+             ORDER BY U.NAME`,
+            [groupId]
+        );
+        response.json({ members });
+    } catch (error) {
+        next(error);
+    }
+});
+
+// admin adds someone to a group
+app.post("/api/groups/:id/members", requireUser, async (request, response, next) => {
+    try {
+        if (request.user.ROLE !== "ADMIN") return response.status(403).json({ error: "Admin access required." });
+        const groupId = Number(request.params.id);
+        const userId = Number(request.body?.userId);
+        if (!Number.isInteger(groupId) || !Number.isInteger(userId)) {
+            return response.status(400).json({ error: "Invalid group or user." });
+        }
+
+        // the select only gives a row if both the user and the group exist,
+        // and IGNORE skips it quietly if the user is already in the group
+        const [result] = await pool.execute(
+            "INSERT IGNORE INTO USER_GROUPS (USER_ID, GROUP_ID) SELECT U.ID, G.ID FROM USERS U, `GROUPS` G WHERE U.ID = ? AND G.ID = ?",
+            [userId, groupId]
+        );
+        if (result.affectedRows === 0) {
+            return response.status(404).json({ error: "Could not add that user. They may already be in the group." });
+        }
+        response.status(201).json({ ok: true });
+    } catch (error) {
+        next(error);
+    }
+});
+
+// admin takes someone out of a group
+app.delete("/api/groups/:id/members/:userId", requireUser, async (request, response, next) => {
+    try {
+        if (request.user.ROLE !== "ADMIN") return response.status(403).json({ error: "Admin access required." });
+        const groupId = Number(request.params.id);
+        const userId = Number(request.params.userId);
+        if (!Number.isInteger(groupId) || !Number.isInteger(userId)) {
+            return response.status(400).json({ error: "Invalid group or user." });
+        }
+        // an admin removing themselves would lock themselves out of the group
+        if (userId === request.user.ID) {
+            return response.status(400).json({ error: "You can't remove yourself from a group." });
+        }
+
+        const [result] = await pool.execute(
+            "DELETE FROM USER_GROUPS WHERE GROUP_ID = ? AND USER_ID = ?",
+            [groupId, userId]
+        );
+        if (result.affectedRows === 0) return response.status(404).json({ error: "That user is not in this group." });
+        response.json({ ok: true });
+    } catch (error) {
+        next(error);
+    }
+});
+
 // log the real error here, but don't show the details to the user
 app.use((error, request, response, next) => {
     console.error(error);

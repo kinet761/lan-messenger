@@ -45,6 +45,7 @@
                     <div id="chatTitle" class="chat-title">Select a chat</div>
                     <div id="chatSubtitle" class="chat-subtitle"></div>
                 </div>
+                <button id="membersButton" class="icon-btn members-btn" title="Group members" hidden>Members</button>
             </header>
             <div id="messages" class="messages">
                 <div class="welcome"><strong>Welcome to LAN Messenger</strong>Select a person or group to start chatting.
@@ -64,6 +65,21 @@
             <div class="modal-actions"><button type="button" id="cancelGroup" class="secondary">Cancel</button><button
                     class="primary" type="submit" style="width:auto;margin:0">Create group</button></div>
         </form>
+    </div>
+    <div id="membersModal" class="modal-backdrop" hidden>
+        <div class="modal">
+            <h2 id="membersTitle">Members</h2>
+            <div id="membersList" class="member-list"></div>
+            <div id="addMemberBox" hidden>
+                <label for="addMemberSelect">Add a member</label>
+                <div class="add-member-row">
+                    <select id="addMemberSelect"></select>
+                    <button type="button" id="addMemberButton" class="primary" style="width:auto;margin:0">Add</button>
+                </div>
+            </div>
+            <div id="membersError" class="error"></div>
+            <div class="modal-actions"><button type="button" id="closeMembers" class="secondary">Close</button></div>
+        </div>
     </div>
     <script src="script.js"></script>
 </body>
