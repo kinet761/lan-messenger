@@ -2,16 +2,31 @@ import express from "express";
 import mysql from "mysql2/promise";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import crypto from "node:crypto";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const app = express();
+
+// read the .env file if there is one
+try {
+    process.loadEnvFile(path.join(__dirname, ".env"));
+} catch { }
+
 const port = Number(process.env.PORT || 3000);
+const SESSION_COOKIE = "lantalk_session";
+const SESSION_MAX_AGE_SECONDS = 30 * 24 * 60 * 60; // 30 days
+const SESSION_SECRET = process.env.SESSION_SECRET;
+
+// if (!SESSION_SECRET || SESSION_SECRET.length < 32) {
+//     throw new Error("SESSION_SECRET is missing or too short. Add a long random value to .env.");
+// }
+
+const app = express();
 const pool = mysql.createPool({
     host: process.env.DB_HOST || "localhost",
     port: Number(process.env.DB_PORT || 3306),
-    user: process.env.DB_USER || "root",
-    password: process.env.DB_PASSWORD || "MYSQL112233",
-    database: process.env.DB_NAME || "lantalk",
+    user: process.env.DB_USER,
+    password: process.env.DB_PASSWORD,
+    database: process.env.DB_NAME,
     waitForConnections: true,
     connectionLimit: 10
 });
@@ -25,29 +40,56 @@ function getCookie(request, name) {
     return cookie ? decodeURIComponent(cookie.trim().slice(name.length + 1)) : null;
 }
 
-function setUserCookie(response, userId) {
+// the cookie looks like userId.expiry.signature
+// if someone edits any part of it the signature stops matching
+function sign(value) {
+    return crypto.createHmac("sha256", SESSION_SECRET).update(value).digest("hex");
+}
+
+function setSessionCookie(response, userId) {
+    const payload = `${userId}.${Date.now() + SESSION_MAX_AGE_SECONDS * 1000}`;
     response.setHeader(
         "Set-Cookie",
-        `lantalk_user=${encodeURIComponent(userId)}; Max-Age=31536000; Path=/; SameSite=Lax`
+        `${SESSION_COOKIE}=${payload}.${sign(payload)}; Max-Age=${SESSION_MAX_AGE_SECONDS}; Path=/; HttpOnly; SameSite=Lax`
     );
 }
 
-function clearUserCookie(response) {
-    response.setHeader("Set-Cookie", "lantalk_user=; Max-Age=0; Path=/; SameSite=Lax");
+function clearSessionCookie(response) {
+    response.setHeader("Set-Cookie", `${SESSION_COOKIE}=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax`);
 }
 
-async function findUser(userId) {
-    if (!/^\d+$/.test(String(userId || ""))) return null;
+// gives back the user id, or null if the cookie is missing, edited or expired
+function readSessionUserId(request) {
+    const parts = String(getCookie(request, SESSION_COOKIE) || "").split(".");
+    if (parts.length !== 3) return null;
+    const [userId, expiresAt, signature] = parts;
+    if (signature !== sign(`${userId}.${expiresAt}`)) return null;
+    if (!/^\d+$/.test(userId) || Number(expiresAt) < Date.now()) return null;
+    return Number(userId);
+}
+
+// code is compared as text on purpose, as a number "0" or "12abc" would match
+async function findUserByCode(code) {
+    const value = String(code ?? "").trim();
+    if (!value || value.length > 32) return null;
     const [rows] = await pool.execute(
-        "SELECT ID, NAME, ROLE FROM USERS WHERE ID = ?",
-        [Number(userId)]
+        "SELECT ID, NAME, ROLE FROM USERS WHERE ACCESS_CODE = ?",
+        [value]
     );
     return rows[0] || null;
 }
 
 async function requireUser(request, response, next) {
     try {
-        const user = await findUser(getCookie(request, "lantalk_user"));
+        const userId = readSessionUserId(request);
+        let user = null;
+        if (userId !== null) {
+            const [rows] = await pool.execute(
+                "SELECT ID, NAME, ROLE FROM USERS WHERE ID = ?",
+                [userId]
+            );
+            user = rows[0] || null;
+        }
         if (!user) return response.status(401).json({ error: "Please log in." });
         request.user = user;
         next();
@@ -79,9 +121,9 @@ async function canAccessChat(userId, recipientType, recipientId) {
 
 app.post("/api/login", async (request, response, next) => {
     try {
-        const user = await findUser(request.body?.userId);
-        if (!user) return response.status(401).json({ error: "That User ID was not found." });
-        setUserCookie(response, user.ID);
+        const user = await findUserByCode(request.body?.accessCode);
+        if (!user) return response.status(401).json({ error: "That access code is not valid." });
+        setSessionCookie(response, user.ID);
         response.json({ user });
     } catch (error) {
         next(error);
@@ -89,7 +131,7 @@ app.post("/api/login", async (request, response, next) => {
 });
 
 app.post("/api/logout", (request, response) => {
-    clearUserCookie(response);
+    clearSessionCookie(response);
     response.json({ ok: true });
 });
 
@@ -141,8 +183,7 @@ app.get("/api/messages", requireUser, async (request, response, next) => {
     }
 });
 
-// Lightweight poll: returns only messages newer than `after` that belong to the
-// current user's chats. Without `after` it just returns the current newest ID.
+// the browser hits this every few seconds to see if anything new came in
 app.get("/api/activity", requireUser, async (request, response, next) => {
     try {
         const [[latest]] = await pool.execute("SELECT COALESCE(MAX(ID), 0) AS LATEST_ID FROM MESSAGES");
@@ -192,6 +233,7 @@ app.post("/api/messages", requireUser, async (request, response, next) => {
     }
 });
 
+// only admins can make groups
 app.post("/api/groups", requireUser, async (request, response, next) => {
     if (request.user.ROLE !== "ADMIN") return response.status(403).json({ error: "Admin access required." });
     const name = String(request.body?.name || "").trim();
@@ -220,11 +262,13 @@ app.post("/api/groups", requireUser, async (request, response, next) => {
     }
 });
 
+// log the real error here, but don't show the details to the user
 app.use((error, request, response, next) => {
     console.error(error);
     response.status(500).json({ error: "The server could not complete that request." });
 });
 
+// anything that isn't an api route or a file in public/ just gets the page
 app.get("/{*splat}", (request, response) => {
     response.sendFile(path.join(__dirname, "public", "index.html"));
 });

@@ -192,7 +192,7 @@ async function pollActivity() {
             if (message.RECIPIENT_TYPE === "GROUP") {
                 soundFor = "GROUP";
                 if (!state.groups.some((group) => group.ID === message.RECEIVED_BY)) unknownGroup = true;
-            } else if (soundFor !== "GROUP") {
+            } else if (message.RECIPIENT_TYPE === "USER") {
                 soundFor = "USER";
             }
         }
@@ -282,7 +282,7 @@ $("loginForm").addEventListener("submit", async (event) => {
     try {
         await api("/api/login", {
             method: "POST",
-            body: JSON.stringify({ userId: $("userId").value.trim() })
+            body: JSON.stringify({ accessCode: $("userId").value.trim() })
         });
         await loadApp();
     } catch (error) {
@@ -309,7 +309,8 @@ $("composer").addEventListener("submit", async (event) => {
         });
         input.value = "";
         await loadMessages();
-        messages.scrollTop = messages.scrollHeight;
+        const messagesBox = $("messages");
+        messagesBox.scrollTop = messagesBox.scrollHeight;
     } catch (error) {
         alert(error.message);
     } finally {
