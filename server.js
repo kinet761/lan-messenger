@@ -16,9 +16,9 @@ const SESSION_COOKIE = "lantalk_session";
 const SESSION_MAX_AGE_SECONDS = 30 * 24 * 60 * 60; // 30 days
 const SESSION_SECRET = process.env.SESSION_SECRET;
 
-// if (!SESSION_SECRET || SESSION_SECRET.length < 32) {
-//     throw new Error("SESSION_SECRET is missing or too short. Add a long random value to .env.");
-// }
+if (!SESSION_SECRET || SESSION_SECRET.length < 32) {
+    throw new Error("SESSION_SECRET is missing or too short. Add a long random value to .env.");
+}
 
 const app = express();
 const pool = mysql.createPool({
@@ -202,7 +202,7 @@ app.get("/api/activity", requireUser, async (request, response, next) => {
 
         const [messages] = await pool.execute(
             `SELECT M.ID, M.SENT_BY, M.RECEIVED_BY, M.RECIPIENT_TYPE, LEFT(M.MESSAGE, 120) AS PREVIEW
-             FROM messages M
+             FROM MESSAGES M
              WHERE M.ID > ? AND M.ID <= ?
                AND ((M.RECIPIENT_TYPE = 'USER' AND (M.RECEIVED_BY = ? OR M.SENT_BY = ?))
                     OR (M.RECIPIENT_TYPE = 'GROUP' AND M.RECEIVED_BY IN
