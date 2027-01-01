@@ -29,8 +29,9 @@
                 </div>
                 <div class="profile-actions"><button id="notifyButton" class="icon-btn"
                         title="Turn on desktop notifications" hidden>🔔</button><button id="newGroupButton" class="icon-btn" title="New group"
-                        hidden>＋</button><button id="switchButton" class="icon-btn" title="Switch user">⇥</button></div>
+                        hidden>＋</button><button id="switchButton" class="logout-btn">Logout</button></div>
             </header>
+            <a id="adminLink" class="admin-link" href="/admin" hidden>Admin Dashboard</a>
             <div class="chat-list" id="chatList">
                 <div class="section-head">Groups <span id="groupCount"></span></div>
                 <div id="groups"></div>
@@ -52,6 +53,7 @@
                 <div class="welcome"><strong>Welcome to LAN Messenger</strong>Select a person or group to start chatting.
                 </div>
             </div>
+            <div id="editBar" class="edit-bar" hidden>Editing message<button type="button" id="cancelEdit" class="secondary">Cancel</button></div>
             <form id="composer" class="composer" hidden><input id="messageInput" maxlength="1000"
                     placeholder="Write a message..." autocomplete="off"><button type="submit"
                     aria-label="Send">➤</button></form>

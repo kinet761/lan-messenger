@@ -4,6 +4,8 @@ const state = {
     users: [],
     active: null,
     timer: null,
+    editing: null,         // ID of the message being edited
+    messagesHtml: null,    // what the open chat shows now, so it is only redrawn when something changed
     seenMessages: new Set(),
     hasLoadedMessages: false,
     unread: {},            // unread counts per chat, keyed like "GROUP:3" or "USER:7"
@@ -58,9 +60,13 @@ async function loadApp() {
     if (state.active) updateComposer();
 }
 
-// admins can always send, in a group everyone else needs the admin's permission
+// nobody can write to a restricted user; admins can always send in groups, in a group everyone else needs the admin's permission
 function canPostInActiveChat() {
-    if (!state.active || state.active.type !== "GROUP" || state.user.ROLE === "ADMIN") return true;
+    if (!state.active) return true;
+    if (state.active.type === "USER") {
+        return state.users.find((entry) => entry.ID === state.active.id)?.ACTIVE !== 0;
+    }
+    if (state.user.ROLE === "ADMIN") return true;
     const group = state.groups.find((entry) => entry.ID === state.active.id);
     return !group || Boolean(group.CAN_POST);
 }
@@ -68,7 +74,7 @@ function canPostInActiveChat() {
 function updateComposer() {
     const allowed = canPostInActiveChat();
     $("messageInput").disabled = !allowed;
-    $("messageInput").placeholder = allowed ? "Write a message..." : "You can read this group but not send messages";
+    $("messageInput").placeholder = allowed ? "Write a message..." : "You can read this chat but not send messages";
     $("composer").querySelector("button").disabled = !allowed;
 }
 
@@ -77,6 +83,7 @@ function renderSidebar() {
     $("profileName").textContent = state.user.NAME;
     $("profileRole").textContent = state.user.ROLE;
     $("newGroupButton").hidden = state.user.ROLE !== "ADMIN";
+    $("adminLink").hidden = state.user.ROLE !== "ADMIN";
     $("groupCount").textContent = state.groups.length || "";
 
     $("groups").innerHTML = state.groups.length
@@ -100,7 +107,7 @@ function chatButton(item, type, icon) {
         : "";
     const count = state.unread[`${type}:${item.ID}`] || 0;
     const badge = count ? `<span class="badge">${count > 99 ? "99+" : count}</span>` : "";
-    return `<button class="chat-item ${type === "GROUP" ? "group" : ""}${active}" data-type="${type}" data-id="${item.ID}"><span class="avatar">${icon}</span><span class="chat-label">${escapeHtml(item.NAME)}</span>${badge}</button>`;
+    return `<button class="chat-item ${type === "GROUP" ? "group" : ""}${active}" data-type="${type}" data-id="${item.ID}"><span class="avatar">${icon}</span><span class="chat-label">${escapeHtml(item.NAME)}${item.ACTIVE === 0 ? " (restricted)" : ""}</span>${badge}</button>`;
 }
 
 function escapeHtml(value) {
@@ -121,6 +128,8 @@ function selectChat(type, id) {
     state.active = { type, id, name: item.NAME };
     state.seenMessages = new Set();
     state.hasLoadedMessages = false;
+    state.messagesHtml = null;
+    stopEditing();
     delete state.unread[`${type}:${id}`];
     saveActivity();
     renderSidebar();
@@ -192,7 +201,6 @@ async function pollActivity() {
             : data.latestId;
 
         const activeKey = state.active ? `${state.active.type}:${state.active.id}` : null;
-        let refreshOpenChat = false;
         let unreadChanged = false;
         let unknownGroup = false;
         let soundFor = null;
@@ -202,7 +210,6 @@ async function pollActivity() {
             const key = chatKeyFor(message);
             const incoming = message.SENT_BY !== state.user.ID;
             if (key === activeKey) {
-                refreshOpenChat = true;
                 // the open chat only needs a popup if you're looking at some other window
                 if (incoming && !document.hasFocus()) addToNotify(toNotify, key, message);
                 continue;
@@ -225,7 +232,8 @@ async function pollActivity() {
         else if (unreadChanged) renderSidebar();
         if (soundFor) playNotificationSound(soundFor === "GROUP" ? groupNotificationSound : notificationSound);
         showDesktopNotifications(toNotify);
-        if (refreshOpenChat) loadMessages();
+        // reload the open chat every time, edits and deletes don't count as new messages
+        if (state.active) loadMessages();
     } catch (error) {
         if (error.message.includes("log in")) switchUser();
     } finally {
@@ -309,7 +317,14 @@ function messagesHtml(messages) {
         const divider = newDay ? `<div class="day-divider"><span>${dayLabel(sent)}</span></div>` : "";
         const sender = showSender ? `<div class="sender">${escapeHtml(message.SENDER_NAME)}</div>` : "";
         const time = sent.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-        return `${divider}<div class="message ${mine ? "mine" : ""}"><div class="bubble">${sender}<div class="text">${escapeHtml(message.MESSAGE)}</div><div class="time">${time}</div></div></div>`;
+        const text = message.DELETED
+            ? '<div class="text deleted">This message was deleted</div>'
+            : `<div class="text">${escapeHtml(message.MESSAGE)}</div>`;
+        const edited = message.EDITED && !message.DELETED ? "Edited · " : "";
+        const actions = message.CAN_CHANGE && canPostInActiveChat()
+            ? `<div class="message-actions"><button type="button" class="edit-message" data-id="${message.ID}">Edit</button><button type="button" class="delete-message" data-id="${message.ID}">Delete</button></div>`
+            : "";
+        return `${divider}<div class="message ${mine ? "mine" : ""}"><div class="bubble">${sender}${text}<div class="time">${edited}${time}</div>${actions}</div></div>`;
     }).join("");
 }
 
@@ -333,9 +348,10 @@ async function loadMessages() {
         state.hasLoadedMessages = true;
 
         const messages = $("messages");
-        messages.innerHTML = data.messages.length
+        const html = data.messages.length
             ? messagesHtml(data.messages)
             : '<div class="welcome">No messages yet. Say hello!</div>';
+        if (html !== state.messagesHtml) messages.innerHTML = state.messagesHtml = html;
 
         if (isFirstLoad) messages.scrollTop = messages.scrollHeight;
     } catch (error) {
@@ -350,6 +366,8 @@ async function loadMessages() {
 // used when we lose access to the open chat, e.g. an admin took us out of the group
 function closeChat() {
     state.active = null;
+    state.messagesHtml = null;
+    stopEditing();
     $("chatAvatar").hidden = true;
     $("chatTitle").textContent = "Select a chat";
     $("chatSubtitle").textContent = "";
@@ -368,7 +386,7 @@ async function loadMembers() {
             const you = member.ID === state.user.ID ? " (you)" : "";
             const isMemberAdmin = member.ROLE === "ADMIN";
             const canPost = isMemberAdmin || Boolean(member.CAN_POST);
-            const roleText = `${member.ROLE}${canPost ? "" : " · read only"}`;
+            const roleText = `${member.ROLE}${canPost ? "" : " · read only"}${member.ACTIVE ? "" : " · restricted"}`;
 
             // admins get a "can send" tick box (not for other admins, they can always send) and a remove button
             let actions = "";
@@ -385,7 +403,7 @@ async function loadMembers() {
         $("addMemberBox").hidden = !isAdmin;
         if (isAdmin) {
             const inGroup = new Set(data.members.map((member) => member.ID));
-            const others = state.users.filter((user) => !inGroup.has(user.ID));
+            const others = state.users.filter((user) => user.ACTIVE && !inGroup.has(user.ID));
             $("addMemberSelect").innerHTML = others.length
                 ? others.map((user) => `<option value="${user.ID}">${escapeHtml(user.NAME)}</option>`).join("")
                 : "<option>Everyone is already in this group</option>";
@@ -421,18 +439,24 @@ $("composer").addEventListener("submit", async (event) => {
     const button = event.currentTarget.querySelector("button");
     button.disabled = true;
     try {
-        await api("/api/messages", {
-            method: "POST",
-            body: JSON.stringify({
-                recipientType: state.active.type,
-                recipientId: state.active.id,
-                message
-            })
-        });
-        input.value = "";
-        await loadMessages();
-        const messagesBox = $("messages");
-        messagesBox.scrollTop = messagesBox.scrollHeight;
+        if (state.editing) {
+            await api(`/api/messages/${state.editing}`, { method: "PATCH", body: JSON.stringify({ message }) });
+            stopEditing();
+            await loadMessages();
+        } else {
+            await api("/api/messages", {
+                method: "POST",
+                body: JSON.stringify({
+                    recipientType: state.active.type,
+                    recipientId: state.active.id,
+                    message
+                })
+            });
+            input.value = "";
+            await loadMessages();
+            const messagesBox = $("messages");
+            messagesBox.scrollTop = messagesBox.scrollHeight;
+        }
     } catch (error) {
         alert(error.message);
         // the admin may have changed our permission since the page loaded, so refresh it
@@ -443,6 +467,39 @@ $("composer").addEventListener("submit", async (event) => {
     }
 });
 
+function stopEditing() {
+    if (!state.editing) return;
+    state.editing = null;
+    $("editBar").hidden = true;
+    $("messageInput").value = "";
+}
+
+$("cancelEdit").addEventListener("click", stopEditing);
+
+// one listener for all messages, they are drawn again whenever the chat changes
+$("messages").addEventListener("click", async (event) => {
+    const button = event.target.closest(".edit-message, .delete-message");
+    if (!button) return;
+    const id = Number(button.dataset.id);
+
+    if (button.classList.contains("edit-message")) {
+        state.editing = id;
+        $("editBar").hidden = false;
+        $("messageInput").value = button.closest(".bubble").querySelector(".text").textContent;
+        $("messageInput").focus();
+        return;
+    }
+
+    if (!confirm("Delete this message?")) return;
+    try {
+        await api(`/api/messages/${id}`, { method: "DELETE" });
+        if (state.editing === id) stopEditing();
+    } catch (error) {
+        alert(error.message);
+    }
+    await loadMessages();
+});
+
 function switchUser() {
     clearInterval(state.timer);
     state.timer = null;
@@ -450,6 +507,7 @@ function switchUser() {
     state.lastActivityId = null;
     state.user = null;
     state.active = null;
+    stopEditing();
     $("appView").hidden = true;
     $("membersModal").hidden = true;
     $("loginView").hidden = false;
@@ -472,6 +530,7 @@ $("newGroupButton").addEventListener("click", () => {
     $("groupError").textContent = "";
     $("groupName").value = "";
     $("memberList").innerHTML = state.users
+        .filter((user) => user.ACTIVE)
         .map((user) => `<label class="member"><input type="checkbox" value="${user.ID}"> ${escapeHtml(user.NAME)}</label>`)
         .join("");
     $("groupModal").hidden = false;

@@ -3,6 +3,7 @@ import mysql from "mysql2/promise";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import crypto from "node:crypto";
+import { hashCode, generateCode } from "./codes.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -20,6 +21,13 @@ if (!SESSION_SECRET || SESSION_SECRET.length < 32) {
     throw new Error("SESSION_SECRET is missing or too short. Add a long random value to .env.");
 }
 
+if (!process.env.ACCESS_CODE_SECRET || process.env.ACCESS_CODE_SECRET.length < 32) {
+    throw new Error("ACCESS_CODE_SECRET is missing or too short. Run: npm run migrate");
+}
+
+// how long after sending a message its sender may still edit or delete it
+const CHANGE_WINDOW = "INTERVAL 15 MINUTE";
+
 const app = express();
 const pool = mysql.createPool({
     host: process.env.DB_HOST || "localhost",
@@ -35,6 +43,11 @@ const pool = mysql.createPool({
 const [postColumn] = await pool.query("SHOW COLUMNS FROM USER_GROUPS LIKE 'CAN_POST'");
 if (!postColumn.length) {
     throw new Error("Column USER_GROUPS.CAN_POST is missing. Run: ALTER TABLE USER_GROUPS ADD COLUMN CAN_POST TINYINT(1) NOT NULL DEFAULT 1;");
+}
+
+for (const [table, column] of [["USERS", "ACTIVE"], ["GROUPS", "ACTIVE"], ["MESSAGES", "EDITED_AT"], ["MESSAGES", "DELETED_AT"]]) {
+    const [found] = await pool.query(`SHOW COLUMNS FROM \`${table}\` LIKE '${column}'`);
+    if (!found.length) throw new Error(`Column ${table}.${column} is missing. Back up the database, then run: npm run migrate`);
 }
 
 app.use(express.json({ limit: "20kb" }));
@@ -79,8 +92,8 @@ async function findUserByCode(code) {
     const value = String(code ?? "").trim();
     if (!value || value.length > 32) return null;
     const [rows] = await pool.execute(
-        "SELECT ID, NAME, ROLE FROM USERS WHERE ACCESS_CODE = ?",
-        [value]
+        "SELECT ID, NAME, ROLE FROM USERS WHERE ACCESS_CODE = ? AND ACTIVE = 1",
+        [hashCode(value)]
     );
     return rows[0] || null;
 }
@@ -91,7 +104,7 @@ async function requireUser(request, response, next) {
         let user = null;
         if (userId !== null) {
             const [rows] = await pool.execute(
-                "SELECT ID, NAME, ROLE FROM USERS WHERE ID = ?",
+                "SELECT ID, NAME, ROLE FROM USERS WHERE ID = ? AND ACTIVE = 1",
                 [userId]
             );
             user = rows[0] || null;
@@ -117,12 +130,27 @@ async function canAccessChat(userId, recipientType, recipientId) {
             `SELECT G.ID
              FROM \`GROUPS\` G
              INNER JOIN USER_GROUPS UG ON UG.GROUP_ID = G.ID
-             WHERE G.ID = ? AND UG.USER_ID = ?`,
+             WHERE G.ID = ? AND UG.USER_ID = ? AND G.ACTIVE = 1`,
             [recipientId, userId]
         );
         return rows.length > 0;
     }
     return false;
+}
+
+// gives back why this user may not send (or change a message) in a chat, or null if they may
+async function sendBlockReason(user, recipientType, recipientId) {
+    if (recipientType === "USER") {
+        const [rows] = await pool.execute("SELECT ACTIVE FROM USERS WHERE ID = ?", [recipientId]);
+        return rows[0]?.ACTIVE ? null : "You are not allowed to send messages to a restricted user.";
+    }
+    // in a group only the people the admin allowed can send (admins can always send)
+    if (user.ROLE === "ADMIN") return null;
+    const [rows] = await pool.execute(
+        "SELECT CAN_POST FROM USER_GROUPS WHERE GROUP_ID = ? AND USER_ID = ?",
+        [recipientId, user.ID]
+    );
+    return rows[0]?.CAN_POST ? null : "You are not allowed to send messages in this group.";
 }
 
 app.post("/api/login", async (request, response, next) => {
@@ -147,13 +175,17 @@ app.get("/api/bootstrap", requireUser, async (request, response, next) => {
             `SELECT G.ID, G.NAME, UG.CAN_POST
              FROM \`GROUPS\` G
              INNER JOIN USER_GROUPS UG ON UG.GROUP_ID = G.ID
-             WHERE UG.USER_ID = ?
+             WHERE UG.USER_ID = ? AND G.ACTIVE = 1
              ORDER BY G.NAME`,
             [request.user.ID]
         );
         const [users] = await pool.execute(
-            "SELECT ID, NAME, ROLE FROM USERS WHERE ID <> ? ORDER BY NAME",
-            [request.user.ID]
+            `SELECT U.ID, U.NAME, U.ROLE, U.ACTIVE FROM USERS U
+             WHERE U.ID <> ? AND (U.ACTIVE = 1 OR EXISTS
+                 (SELECT 1 FROM MESSAGES M WHERE M.RECIPIENT_TYPE = 'USER'
+                  AND ((M.SENT_BY = U.ID AND M.RECEIVED_BY = ?) OR (M.SENT_BY = ? AND M.RECEIVED_BY = U.ID))))
+             ORDER BY U.NAME`,
+            [request.user.ID, request.user.ID, request.user.ID]
         );
         response.json({ user: request.user, groups, users });
     } catch (error) {
@@ -170,7 +202,9 @@ app.get("/api/messages", requireUser, async (request, response, next) => {
         }
 
         const [messages] = await pool.execute(
-            `SELECT M.ID, M.MESSAGE, M.SENT_BY, M.RECEIVED_BY, M.RECIPIENT_TYPE,
+            `SELECT M.ID, IF(M.DELETED_AT IS NULL, M.MESSAGE, '') AS MESSAGE, M.SENT_BY, M.RECEIVED_BY, M.RECIPIENT_TYPE,
+                    M.EDITED_AT IS NOT NULL AS EDITED, M.DELETED_AT IS NOT NULL AS DELETED,
+                    M.SENT_BY = ? AND M.DELETED_AT IS NULL AND M.SENT_AT > NOW() - ${CHANGE_WINDOW} AS CAN_CHANGE,
                     DATE_FORMAT(M.SENT_AT, '%Y-%m-%dT%H:%i:%s') AS SENT_AT,
                     U.NAME AS SENDER_NAME
              FROM MESSAGES M
@@ -181,7 +215,7 @@ app.get("/api/messages", requireUser, async (request, response, next) => {
                       (M.SENT_BY = ? AND M.RECEIVED_BY = ?)))
                     OR (M.RECIPIENT_TYPE = 'GROUP' AND M.RECEIVED_BY = ?))
              ORDER BY M.SENT_AT ASC, M.ID ASC`,
-            [recipientType, request.user.ID, recipientId, recipientId, request.user.ID, recipientId]
+            [request.user.ID, recipientType, request.user.ID, recipientId, recipientId, request.user.ID, recipientId]
         );
         response.json({ messages });
     } catch (error) {
@@ -201,12 +235,14 @@ app.get("/api/activity", requireUser, async (request, response, next) => {
         }
 
         const [messages] = await pool.execute(
-            `SELECT M.ID, M.SENT_BY, M.RECEIVED_BY, M.RECIPIENT_TYPE, LEFT(M.MESSAGE, 120) AS PREVIEW
+            `SELECT M.ID, M.SENT_BY, M.RECEIVED_BY, M.RECIPIENT_TYPE, IF(M.DELETED_AT IS NULL, LEFT(M.MESSAGE, 120), 'This message was deleted') AS PREVIEW
              FROM MESSAGES M
              WHERE M.ID > ? AND M.ID <= ?
                AND ((M.RECIPIENT_TYPE = 'USER' AND (M.RECEIVED_BY = ? OR M.SENT_BY = ?))
                     OR (M.RECIPIENT_TYPE = 'GROUP' AND M.RECEIVED_BY IN
-                        (SELECT UG.GROUP_ID FROM USER_GROUPS UG WHERE UG.USER_ID = ?)))
+                        (SELECT UG.GROUP_ID FROM USER_GROUPS UG
+                         INNER JOIN \`GROUPS\` G ON G.ID = UG.GROUP_ID AND G.ACTIVE = 1
+                         WHERE UG.USER_ID = ?)))
              ORDER BY M.ID ASC
              LIMIT 500`,
             [after, latestId, request.user.ID, request.user.ID, request.user.ID]
@@ -229,22 +265,57 @@ app.post("/api/messages", requireUser, async (request, response, next) => {
             return response.status(403).json({ error: "You cannot send to this chat." });
         }
 
-        // in a group only the people the admin allowed can send (admins can always send)
-        if (recipientType === "GROUP" && request.user.ROLE !== "ADMIN") {
-            const [rows] = await pool.execute(
-                "SELECT CAN_POST FROM USER_GROUPS WHERE GROUP_ID = ? AND USER_ID = ?",
-                [recipientId, request.user.ID]
-            );
-            if (!rows[0]?.CAN_POST) {
-                return response.status(403).json({ error: "You are not allowed to send messages in this group." });
-            }
-        }
+        const blocked = await sendBlockReason(request.user, recipientType, recipientId);
+        if (blocked) return response.status(403).json({ error: blocked });
 
         const [result] = await pool.execute(
             "INSERT INTO MESSAGES (MESSAGE, SENT_BY, RECEIVED_BY, RECIPIENT_TYPE) VALUES (?, ?, ?, ?)",
             [message, request.user.ID, recipientId, recipientType]
         );
         response.status(201).json({ id: result.insertId });
+    } catch (error) {
+        next(error);
+    }
+});
+
+// editing and deleting: only your own message, only for 15 minutes, only while you can still send there
+async function requireOwnRecentMessage(request, response, next) {
+    try {
+        const [rows] = await pool.execute(
+            `SELECT RECIPIENT_TYPE, RECEIVED_BY FROM MESSAGES
+             WHERE ID = ? AND SENT_BY = ? AND DELETED_AT IS NULL AND SENT_AT > NOW() - ${CHANGE_WINDOW}`,
+            [Number(request.params.id) || 0, request.user.ID]
+        );
+        const message = rows[0];
+        if (!message || !(await canAccessChat(request.user.ID, message.RECIPIENT_TYPE, message.RECEIVED_BY))) {
+            return response.status(403).json({ error: "You can only change your own messages, within 15 minutes of sending." });
+        }
+        const blocked = await sendBlockReason(request.user, message.RECIPIENT_TYPE, message.RECEIVED_BY);
+        if (blocked) return response.status(403).json({ error: blocked });
+        next();
+    } catch (error) {
+        next(error);
+    }
+}
+
+app.patch("/api/messages/:id", requireUser, requireOwnRecentMessage, async (request, response, next) => {
+    try {
+        const message = String(request.body?.message || "").trim();
+        if (!message || message.length > 1000) {
+            return response.status(400).json({ error: "Message must be between 1 and 1000 characters." });
+        }
+        await pool.execute("UPDATE MESSAGES SET MESSAGE = ?, EDITED_AT = NOW() WHERE ID = ?", [message, Number(request.params.id)]);
+        response.json({ ok: true });
+    } catch (error) {
+        next(error);
+    }
+});
+
+// the row stays in the database, it is only marked as deleted
+app.delete("/api/messages/:id", requireUser, requireOwnRecentMessage, async (request, response, next) => {
+    try {
+        await pool.execute("UPDATE MESSAGES SET DELETED_AT = NOW() WHERE ID = ?", [Number(request.params.id)]);
+        response.json({ ok: true });
     } catch (error) {
         next(error);
     }
@@ -265,7 +336,7 @@ app.post("/api/groups", requireUser, async (request, response, next) => {
             .filter((id) => Number.isInteger(id) && id > 0);
         for (const memberId of memberIds) {
             await connection.execute(
-                "INSERT INTO USER_GROUPS (USER_ID, GROUP_ID) SELECT ?, ? FROM USERS WHERE ID = ?",
+                "INSERT INTO USER_GROUPS (USER_ID, GROUP_ID) SELECT ?, ? FROM USERS WHERE ID = ? AND ACTIVE = 1",
                 [memberId, groupResult.insertId, memberId]
             );
         }
@@ -288,7 +359,7 @@ app.get("/api/groups/:id/members", requireUser, async (request, response, next) 
         if (!allowed) return response.status(403).json({ error: "You cannot access this chat." });
 
         const [members] = await pool.execute(
-            `SELECT U.ID, U.NAME, U.ROLE, UG.CAN_POST
+            `SELECT U.ID, U.NAME, U.ROLE, U.ACTIVE, UG.CAN_POST
              FROM USERS U
              INNER JOIN USER_GROUPS UG ON UG.USER_ID = U.ID
              WHERE UG.GROUP_ID = ?
@@ -314,7 +385,7 @@ app.post("/api/groups/:id/members", requireUser, async (request, response, next)
         // the select only gives a row if both the user and the group exist,
         // and IGNORE skips it quietly if the user is already in the group
         const [result] = await pool.execute(
-            "INSERT IGNORE INTO USER_GROUPS (USER_ID, GROUP_ID) SELECT U.ID, G.ID FROM USERS U, `GROUPS` G WHERE U.ID = ? AND G.ID = ?",
+            "INSERT IGNORE INTO USER_GROUPS (USER_ID, GROUP_ID) SELECT U.ID, G.ID FROM USERS U, `GROUPS` G WHERE U.ID = ? AND U.ACTIVE = 1 AND G.ID = ?",
             [userId, groupId]
         );
         if (result.affectedRows === 0) {
@@ -373,6 +444,111 @@ app.patch("/api/groups/:id/members/:userId", requireUser, async (request, respon
     } catch (error) {
         next(error);
     }
+});
+
+// ---- admin dashboard ----
+// the role comes from the database on every request (requireUser), never from the browser
+function requireAdmin(request, response, next) {
+    if (request.user.ROLE !== "ADMIN") return response.status(403).json({ error: "Admin access required." });
+    next();
+}
+
+// these files are outside public/ so only an admin can load them
+app.get("/admin", requireUser, requireAdmin, (request, response) => {
+    response.sendFile(path.join(__dirname, "admin", "admin.html"));
+});
+app.get("/admin.js", requireUser, requireAdmin, (request, response) => {
+    response.sendFile(path.join(__dirname, "admin", "admin.js"));
+});
+
+const admin = express.Router();
+app.use("/api/admin", requireUser, requireAdmin, admin);
+
+const validName = (value) => {
+    const name = String(value ?? "").trim();
+    return name && name.length <= 50 ? name : null;
+};
+
+admin.get("/users", async (request, response) => {
+    const [users] = await pool.query("SELECT ID, NAME, ROLE, ACTIVE FROM USERS ORDER BY NAME");
+    response.json({ users });
+});
+
+admin.post("/users", async (request, response) => {
+    const name = validName(request.body?.name);
+    const role = request.body?.role;
+    if (!name || !["ADMIN", "MEMBER"].includes(role)) {
+        return response.status(400).json({ error: "Enter a name (up to 50 characters) and a role." });
+    }
+    const code = generateCode();
+    await pool.execute("INSERT INTO USERS (NAME, ROLE, ACCESS_CODE) VALUES (?, ?, ?)", [name, role, hashCode(code)]);
+    response.status(201).json({ code });
+});
+
+// rename, change role, or set active / restricted
+admin.patch("/users/:id", async (request, response) => {
+    const id = Number(request.params.id) || 0;
+    const { name, role, active } = request.body ?? {};
+    if ((name !== undefined && !validName(name))
+        || (role !== undefined && !["ADMIN", "MEMBER"].includes(role))
+        || (active !== undefined && typeof active !== "boolean")) {
+        return response.status(400).json({ error: "Invalid name, role or status." });
+    }
+
+    const connection = await pool.getConnection();
+    try {
+        await connection.beginTransaction();
+        // lock the admin rows, so two admins can't demote each other at the same moment
+        const [admins] = await connection.query("SELECT ID FROM USERS WHERE ROLE = 'ADMIN' AND ACTIVE = 1 FOR UPDATE");
+        const losesAdmin = role === "MEMBER" || active === false;
+        if (losesAdmin && admins.length === 1 && admins[0].ID === id) {
+            await connection.rollback();
+            return response.status(400).json({ error: "This is the last active admin. Make someone else an admin first." });
+        }
+        const [result] = await connection.execute(
+            "UPDATE USERS SET NAME = COALESCE(?, NAME), ROLE = COALESCE(?, ROLE), ACTIVE = COALESCE(?, ACTIVE) WHERE ID = ?",
+            [name === undefined ? null : validName(name), role ?? null, active === undefined ? null : Number(active), id]
+        );
+        await connection.commit();
+        if (!result.affectedRows) return response.status(404).json({ error: "User not found." });
+        response.json({ ok: true });
+    } catch (error) {
+        await connection.rollback();
+        throw error;
+    } finally {
+        connection.release();
+    }
+});
+
+// new access code, shown to the admin once
+admin.post("/users/:id/code", async (request, response) => {
+    const code = generateCode();
+    const [result] = await pool.execute("UPDATE USERS SET ACCESS_CODE = ? WHERE ID = ?", [hashCode(code), Number(request.params.id) || 0]);
+    if (!result.affectedRows) return response.status(404).json({ error: "User not found." });
+    response.json({ code });
+});
+
+admin.get("/groups", async (request, response) => {
+    const [groups] = await pool.query(
+        `SELECT G.ID, G.NAME, G.ACTIVE, COUNT(UG.USER_ID) AS MEMBERS
+         FROM \`GROUPS\` G LEFT JOIN USER_GROUPS UG ON UG.GROUP_ID = G.ID
+         GROUP BY G.ID ORDER BY G.NAME`
+    );
+    response.json({ groups });
+});
+
+// rename, or set active / restricted (adding groups and members uses the /api/groups routes)
+admin.patch("/groups/:id", async (request, response) => {
+    const { name, active } = request.body ?? {};
+    if ((name !== undefined && !validName(name)) || (active !== undefined && typeof active !== "boolean")) {
+        return response.status(400).json({ error: "Invalid name or status." });
+    }
+    const [result] = await pool.execute(
+        "UPDATE `GROUPS` SET NAME = COALESCE(?, NAME), ACTIVE = COALESCE(?, ACTIVE) WHERE ID = ?",
+        [name === undefined ? null : validName(name), active === undefined ? null : Number(active), Number(request.params.id) || 0]
+    );
+    if (!result.affectedRows) return response.status(404).json({ error: "Group not found." });
+    response.json({ ok: true });
 });
 
 // log the real error here, but don't show the details to the user

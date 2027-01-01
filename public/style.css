@@ -570,3 +570,169 @@ select:focus {
         padding: 10px 12px;
     }
 }
+
+.logout-btn {
+    padding: 7px 12px;
+    border: 1px solid #f1c4c8;
+    border-radius: 8px;
+    color: #bd2638;
+    background: #fdeceb;
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.logout-btn:hover {
+    background: #fad5d2;
+}
+
+.admin-link {
+    margin: 14px 18px 0;
+    padding: 10px;
+    border-radius: 9px;
+    color: #fff;
+    background: var(--blue);
+    text-align: center;
+    text-decoration: none;
+    font-weight: 600;
+}
+
+.admin-link:hover {
+    background: var(--blue-dark);
+}
+
+.text.deleted {
+    color: var(--muted);
+    font-style: italic;
+}
+
+.message-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 4px;
+    margin-top: 2px;
+}
+
+.message-actions button {
+    padding: 2px 6px;
+    border-radius: 6px;
+    color: var(--blue);
+    background: transparent;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+.message-actions button:hover {
+    background: #ffffff99;
+}
+
+.edit-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 24px;
+    background: #fff;
+    border-top: 1px solid var(--line);
+    color: var(--muted);
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.admin-page {
+    max-width: 820px;
+    margin: 0 auto;
+    padding: 24px 16px;
+}
+
+.admin-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+}
+
+.admin-header a {
+    color: var(--blue);
+    font-weight: 600;
+}
+
+.admin-card {
+    margin-top: 16px;
+    padding: 20px;
+    border-radius: 12px;
+    background: #fff;
+}
+
+.admin-card h2 {
+    margin: 0 0 14px;
+}
+
+.admin-card input,
+.add-member-row input {
+    flex: 1;
+    min-width: 0;
+}
+
+.admin-card .add-member-row {
+    margin-bottom: 12px;
+}
+
+.add-member-row .primary {
+    width: auto;
+    margin: 0;
+}
+
+.admin-list {
+    margin-top: 12px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+}
+
+.admin-list .member-row {
+    flex-wrap: wrap;
+}
+
+.admin-list .member-actions {
+    flex-wrap: wrap;
+}
+
+.admin-list select {
+    flex: none;
+    padding: 7px 8px;
+}
+
+.status {
+    min-width: 88px;
+    padding: 7px 10px;
+    border-radius: 14px;
+    font-size: 12px;
+    font-weight: 700;
+}
+
+.status.active {
+    color: #17694f;
+    background: #dcf3e9;
+}
+
+.status.restricted {
+    color: #bd2638;
+    background: #fdeceb;
+}
+
+.code-box {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 14px 16px;
+    border: 1px solid var(--blue);
+    border-radius: 10px;
+    background: #edf6ff;
+}
+
+.code-box code {
+    font-size: 17px;
+    font-weight: 700;
+}
+
+.admin-card .add-member-row select {
+    flex: none;
+}

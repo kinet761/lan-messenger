@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Admin Dashboard - LAN Messenger</title>
+    <link rel="stylesheet" href="/style.css">
+</head>
+
+<body>
+    <main class="admin-page">
+        <header class="admin-header">
+            <h1>Admin Dashboard</h1>
+            <a href="/">Back to chat</a>
+        </header>
+        <div id="pageError" class="error"></div>
+        <div id="newCode" class="code-box" hidden>
+            <span>Access code for <strong id="codeName"></strong>: <code id="codeValue"></code><br>Copy it now, it is not shown again.</span>
+            <button type="button" id="closeCode" class="secondary">Done</button>
+        </div>
+
+        <section class="admin-card">
+            <h2>Users</h2>
+            <form id="addUserForm" class="add-member-row">
+                <input id="userName" maxlength="50" placeholder="Name of new user" required>
+                <select id="userRole">
+                    <option value="MEMBER">Member</option>
+                    <option value="ADMIN">Admin</option>
+                </select>
+                <button class="primary" type="submit">Add user</button>
+            </form>
+            <input id="userSearch" type="search" placeholder="Search users...">
+            <div id="userList" class="admin-list"></div>
+        </section>
+
+        <section class="admin-card">
+            <h2>Groups</h2>
+            <form id="addGroupForm" class="add-member-row">
+                <input id="groupName" maxlength="50" placeholder="Name of new group" required>
+                <button class="primary" type="submit">Add group</button>
+            </form>
+            <div id="groupList" class="admin-list"></div>
+        </section>
+    </main>
+
+    <div id="membersModal" class="modal-backdrop" hidden>
+        <div class="modal">
+            <h2 id="membersTitle">Members</h2>
+            <div id="membersList" class="member-list"></div>
+            <label for="addMemberSelect">Add a member</label>
+            <div class="add-member-row">
+                <select id="addMemberSelect"></select>
+                <button type="button" id="addMemberButton" class="primary">Add</button>
+            </div>
+            <div id="membersError" class="error"></div>
+            <div class="modal-actions"><button type="button" id="closeMembers" class="secondary">Close</button></div>
+        </div>
+    </div>
+    <script src="/admin.js"></script>
+</body>
+
+</html>
